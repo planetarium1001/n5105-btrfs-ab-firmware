@@ -10,16 +10,16 @@
   "packages": {
     "btrfs-progs-6.11-r3.apk": {
       "files": {
-        "usr/sbin/btrfs": "65d60fe2bebf1402435539c4344de9bdd2d368a49bdae701f2b7abb94938396c"
+        "usr/sbin/btrfs": "bc98da4224c568fbfcaf8ff24c46fe31261b43ff3cdd86c51c0b862ae04a7e3e"
       },
-      "sha256": "2989191d0895b24662f504dd0587dbe196355611e5085360b0453974e2133a88"
+      "sha256": "17c9719aaf187d9f5462f9d9df9e2ca9b2361135ea0c6b04083842fea24179af"
     },
     "liblzo2-2.10-r5.apk": {
       "files": {
         "usr/lib/liblzo2.so.2": "c0aac4e5d3215e86e2bb0770d56df075b92e65af3d88530a45272ba9d020a655"
       },
-      "sha256": "b32711dcd72af71e401b4e5c90b74804510b852dbbde8bd7b5d81e1ee59ef750"
+      "sha256": "ba67565607a4ecc4aa9979d56687e759d133e540c359241c89d0f6fe9f06d23d"
     }
   },
-  "upstream_version": "25.12.2"
+  "upstream_version": "25.12.3"
 }

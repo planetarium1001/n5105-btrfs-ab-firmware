@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "generated_by": "scripts/ci/apk_tools.py lock",
-  "upstream_version": "25.12.2",
+  "upstream_version": "25.12.3",
   "feeds": {
     "base": "packages/x86_64/base",
     "packages": "packages/x86_64/packages",
@@ -292,7 +292,7 @@
       "feed": "packages",
       "file": "btrfs-progs-6.11-r3.apk",
       "version": "6.11-r3",
-      "apk_sha256": "2989191d0895b24662f504dd0587dbe196355611e5085360b0453974e2133a88",
+      "apk_sha256": "17c9719aaf187d9f5462f9d9df9e2ca9b2361135ea0c6b04083842fea24179af",
       "toolsets": [
         "assert",
         "boot"
@@ -303,7 +303,7 @@
           "path": "/usr/sbin/btrfs",
           "mode": "0755",
           "size": 1107855,
-          "sha256": "65d60fe2bebf1402435539c4344de9bdd2d368a49bdae701f2b7abb94938396c",
+          "sha256": "bc98da4224c568fbfcaf8ff24c46fe31261b43ff3cdd86c51c0b862ae04a7e3e",
           "toolsets": [
             "assert",
             "boot"
@@ -315,9 +315,9 @@
     {
       "name": "busybox",
       "feed": "base",
-      "file": "busybox-1.37.0-r6.apk",
-      "version": "1.37.0-r6",
-      "apk_sha256": "2ba5a49d6d08ecd9c4674efe161ffed21310c400363fb06ecef67348f433bdd0",
+      "file": "busybox-1.37.0-r8.apk",
+      "version": "1.37.0-r8",
+      "apk_sha256": "f02d176f401f97a45f47e4c77bcdfae305f14cb4f9984f4137897942c02d523a",
       "toolsets": [
         "assert",
         "boot",
@@ -329,7 +329,7 @@
           "path": "/bin/busybox",
           "mode": "0755",
           "size": 405522,
-          "sha256": "216d167391983f5f46acadb552588df7df3ba9bdafbdb27113c45da91a73448a",
+          "sha256": "5196ecb152f0d86293aa30c6a1f1d4cecfa431f38cc3d4a97c6550f26f5fa77a",
           "toolsets": [
             "assert",
             "boot",
@@ -821,7 +821,7 @@
       "feed": "packages",
       "file": "kmod-32-r1.apk",
       "version": "32-r1",
-      "apk_sha256": "da2877cd50e91de88e00053ccfefc08c43adb1d430604a29c071b7c249f552a0",
+      "apk_sha256": "6839d963b6fec35ea8e963995f303f86613fc1bb9834731f70c909d3bfcb7891",
       "toolsets": [
         "assert",
         "boot",
@@ -890,7 +890,7 @@
       "feed": "target",
       "file": "libc-1.2.5-r5.apk",
       "version": "1.2.5-r5",
-      "apk_sha256": "5c510785d3ac2e540a70d58f628bf70fa6b25732d3169e241b844c041a780197",
+      "apk_sha256": "917b9cd87d573e6593f94ab5266c0dc8c7010a6f0ed99bb4c34d94be15791827",
       "toolsets": [
         "assert",
         "boot",
@@ -902,7 +902,7 @@
           "path": "/lib/libc.so",
           "mode": "0755",
           "size": 529412,
-          "sha256": "2edc9c0799ce7c84f6df04ea4c4eaa149fab7d107f3333d6c4ba4528e95c1787",
+          "sha256": "e5de60f77d562254cef5a70d67a42769720306e77fec0375c5290a590122cbfe",
           "toolsets": [
             "assert",
             "boot",
@@ -974,7 +974,7 @@
       "feed": "packages",
       "file": "liblzo2-2.10-r5.apk",
       "version": "2.10-r5",
-      "apk_sha256": "b32711dcd72af71e401b4e5c90b74804510b852dbbde8bd7b5d81e1ee59ef750",
+      "apk_sha256": "ba67565607a4ecc4aa9979d56687e759d133e540c359241c89d0f6fe9f06d23d",
       "toolsets": [
         "assert",
         "boot"
@@ -1097,9 +1097,9 @@
     {
       "name": "zlib",
       "feed": "base",
-      "file": "zlib-1.3.1-r1.apk",
-      "version": "1.3.1-r1",
-      "apk_sha256": "2e72549472ec1c1aee38a149f5757aa0a216a6978bf3cd567312538cdee78d5f",
+      "file": "zlib-1.3.2-r2.apk",
+      "version": "1.3.2-r2",
+      "apk_sha256": "8de515045cd48fae552a2e8df3e00559c7045b26ab64e011c84f5112032adb1a",
       "toolsets": [
         "assert",
         "boot",
@@ -1110,8 +1110,8 @@
           "kind": "shared",
           "path": "/lib/libz.so.1",
           "mode": "0644",
-          "size": 77827,
-          "sha256": "8bee26b23ad58457139c40cbc4403e4a0227da4e273d97a63ca06610e11079e3",
+          "size": 81923,
+          "sha256": "5267b98303748666199ea352d8c301fc13f655e95680f0eb8c7803e71ff6344d",
           "toolsets": [
             "assert",
             "boot",
