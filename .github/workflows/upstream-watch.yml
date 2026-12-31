@@ -225,7 +225,10 @@ jobs:
   bump:
     name: Open the Pin Pull Request
     needs: detect
-    if: ${{ needs.detect.outputs.changed == 'true' }}
+    # A recovery continues from a release that already merged: its branch and its pull request
+    # are history, opening a second one for the same head is refused, and the build the
+    # publishing half needs is the one `run-id` names. So a recovery opens no branch at all.
+    if: ${{ needs.detect.outputs.changed == 'true' && inputs.resume == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -462,6 +465,11 @@ jobs:
   merge:
     name: Merge and Tag
     needs: [detect, bump, build, locks]
+    # A job whose needs were skipped is skipped too, and that would take `publish` with it. A
+    # recovery arrives with the branch work skipped, so it runs this job for its state read:
+    # `merge-state` answers skip-merge/skip-tag when the release already landed, and every
+    # step that would write is gated on those two answers.
+    if: ${{ !cancelled() && (inputs.resume != '' || needs.locks.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

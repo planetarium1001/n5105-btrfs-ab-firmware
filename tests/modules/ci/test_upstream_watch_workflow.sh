@@ -346,6 +346,13 @@ assert_contains "$(job_block publish)" 'dry-run: ${{ inputs.dry-run || false }}'
   "ac-3 the publish is called with a boolean on a schedule, not with the empty string it leaves"
 assert_contains "$(job_block publish)" 'the `inputs` context is empty' \
   "ac-3 the reason the fallback exists is written next to the argument it guards"
+# A recovery must not re-open the branch: `gh pr create` refuses a second pull request for
+# the same head, which is how the 25.12.3 recovery died in `bump`. The branch work is skipped
+# when `resume` is set, and `merge` still runs so its state read reaches `publish`.
+assert_contains "$(job_block bump)" "inputs.resume == ''" \
+  "ac-5 a recovery opens no branch, because the pull request for it already exists"
+assert_contains "$(job_block merge)" "inputs.resume != ''" \
+  "ac-5 a recovery still runs the merge job's state read, so publish is not skipped with it"
 # The fallback keeps a dispatch working: `||` only fires on a falsy operand, so a dispatched
 # `true` stays true and a dispatched `false` stays false. Asserted on the exact argument line,
 # because a second `|| true` appended by a later edit would still contain the first string.

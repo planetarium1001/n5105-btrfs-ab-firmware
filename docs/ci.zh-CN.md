@@ -312,6 +312,10 @@ schedule 是 `0 16 * * *`：UTC 16:00，即北京零点。GitHub 的 `schedule` 
 `resume=merge` 从合并处重跑整张图；`resume=publish` 只收尾一次已经合并过的发布。发布那一半从
 调用它的运行里取产物，因此不重新构建的恢复必须点名构建过的那次运行：
 
+恢复会跳过 `bump`、`build` 与 `locks`：分支和它的 PR 已经成为历史，构建用的是 `run-id` 点名的
+那一次。`merge` 仍会运行，但只做状态读取——`merge-state` 会答 skip-merge 与 skip-tag，因此不会
+写第二遍。
+
 ```sh
 gh workflow run upstream-watch.yml -f version=25.12.3 -f resume=publish -f run-id=<build run id>
 ```

@@ -3,7 +3,7 @@
 # change must leave every line below byte-identical.
 # Regenerate: CI_TEXT_FINGERPRINT_WRITE=1 CI_TEXT_FINGERPRINT_REASON=<why> \
 #   bash tests/modules/ci/test_ci_text_conventions.sh
-# reason: upstream-watch: audit narrows to a release attempt, merge fact recorded before the API read
+# reason: upstream-watch: a recovery skips the branch work and keeps the merge state read
 judge .github/workflows/ci-s1.yml S1-RESULT=
 judge .github/workflows/ci-s2.yml S2-RESULT=
 judge .github/workflows/ci-s3.yml S3-RESULT=
@@ -2747,7 +2747,7 @@ yaml .github/workflows/upstream-watch.yml jobs.build.uses = ./.github/workflows/
 yaml .github/workflows/upstream-watch.yml jobs.build.with = 
 yaml .github/workflows/upstream-watch.yml jobs.build.with.stage = all
 yaml .github/workflows/upstream-watch.yml jobs.build.with.upstream_version = ${{ needs.detect.outputs.version }}
-yaml .github/workflows/upstream-watch.yml jobs.bump.if = ${{ needs.detect.outputs.changed == 'true' }}
+yaml .github/workflows/upstream-watch.yml jobs.bump.if = ${{ needs.detect.outputs.changed == 'true' && inputs.resume == '' }}
 yaml .github/workflows/upstream-watch.yml jobs.bump.needs = detect
 yaml .github/workflows/upstream-watch.yml jobs.bump.outputs = 
 yaml .github/workflows/upstream-watch.yml jobs.bump.outputs.base = ${{ steps.push.outputs.base }}
@@ -2889,6 +2889,7 @@ yaml .github/workflows/upstream-watch.yml jobs.locks.steps.[5].env.CI_UPSTREAM_V
 yaml .github/workflows/upstream-watch.yml jobs.locks.timeout-minutes = 45
 yaml .github/workflows/upstream-watch.yml jobs.merge.env = 
 yaml .github/workflows/upstream-watch.yml jobs.merge.env.DRY_RUN = ${{ inputs.dry-run }}
+yaml .github/workflows/upstream-watch.yml jobs.merge.if = ${{ !cancelled() && (inputs.resume != '' || needs.locks.result == 'success') }}
 yaml .github/workflows/upstream-watch.yml jobs.merge.needs = [detect, bump, build, locks]
 yaml .github/workflows/upstream-watch.yml jobs.merge.outputs = 
 yaml .github/workflows/upstream-watch.yml jobs.merge.outputs.merged_sha = ${{ steps.squash.outputs.merged_sha || steps.state.outputs.merged_sha }}

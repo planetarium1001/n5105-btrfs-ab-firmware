@@ -327,7 +327,11 @@ as noise.
 
 `resume=merge` re-runs the graph from the merge; `resume=publish` finishes a release that
 already merged. The publishing half downloads the payload from the calling run, so a recovery
-that does not rebuild has to name the run that did:
+that does not rebuild has to name the run that did.
+
+A recovery skips `bump`, `build` and `locks`. The branch and its pull request are history, and
+the build is the one `run-id` names. The merge job still runs, but only to read the state it
+found. It answers skip-merge and skip-tag there, so nothing is written twice.
 
 ```sh
 gh workflow run upstream-watch.yml -f version=25.12.3 -f resume=publish -f run-id=<build run id>
