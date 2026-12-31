@@ -730,6 +730,12 @@ jobs:
   publish:
     name: Publish
     needs: [detect, merge]
+    # A job downstream of skipped jobs is skipped with them, and a recovery skips the branch
+    # work by design (`bump`, `build`, `locks`): without this line the publishing half - the
+    # only reason a recovery runs at all - inherits that skip and the run goes green having
+    # published nothing. Detection and the merge state read are what this job actually needs;
+    # a cancelled run still publishes nothing.
+    if: ${{ !cancelled() && needs.detect.result == 'success' && (needs.merge.result == 'success' || inputs.resume != '') }}
     permissions:
       contents: write
       # release-publish.yml's job reads the build artifacts through the API, so the caller

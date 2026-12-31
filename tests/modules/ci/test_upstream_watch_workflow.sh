@@ -353,6 +353,10 @@ assert_contains "$(job_block bump)" "inputs.resume == ''" \
   "ac-5 a recovery opens no branch, because the pull request for it already exists"
 assert_contains "$(job_block merge)" "inputs.resume != ''" \
   "ac-5 a recovery still runs the merge job's state read, so publish is not skipped with it"
+# And `publish` may not inherit the skip: a recovery is green only if the release was
+# published, and a green run that published nothing is worse than a red one.
+assert_contains "$(job_block publish)" "needs.detect.result == 'success'" \
+  "ac-5 publish runs on a recovery even though the branch jobs it sleeps next to were skipped"
 # The fallback keeps a dispatch working: `||` only fires on a falsy operand, so a dispatched
 # `true` stays true and a dispatched `false` stays false. Asserted on the exact argument line,
 # because a second `|| true` appended by a later edit would still contain the first string.

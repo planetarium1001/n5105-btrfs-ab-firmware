@@ -3,7 +3,7 @@
 # change must leave every line below byte-identical.
 # Regenerate: CI_TEXT_FINGERPRINT_WRITE=1 CI_TEXT_FINGERPRINT_REASON=<why> \
 #   bash tests/modules/ci/test_ci_text_conventions.sh
-# reason: upstream-watch: a recovery skips the branch work and keeps the merge state read
+# reason: upstream-watch: publish carries an if so a recovery does not inherit the branch skip
 judge .github/workflows/ci-s1.yml S1-RESULT=
 judge .github/workflows/ci-s2.yml S2-RESULT=
 judge .github/workflows/ci-s3.yml S3-RESULT=
@@ -2958,6 +2958,7 @@ yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[8].env.VERSION = ${{
 yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[8].id = after
 yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[8].if = ${{ !cancelled() }}
 yaml .github/workflows/upstream-watch.yml jobs.merge.timeout-minutes = 15
+yaml .github/workflows/upstream-watch.yml jobs.publish.if = ${{ !cancelled() && needs.detect.result == 'success' && (needs.merge.result == 'success' || inputs.resume != '') }}
 yaml .github/workflows/upstream-watch.yml jobs.publish.needs = [detect, merge]
 yaml .github/workflows/upstream-watch.yml jobs.publish.permissions = 
 yaml .github/workflows/upstream-watch.yml jobs.publish.uses = ./.github/workflows/release-publish.yml
