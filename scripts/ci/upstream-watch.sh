@@ -610,13 +610,18 @@ issue_body_cmd() {
             printf '**Script A - finish the release.** Keep the merge and the tag, re-run only the\n'
             printf 'publishing half. This is the right choice when only `publish` failed.\n'
             printf '\n'
-            printf '```\ngh workflow run upstream-watch.yml -f version=%s -f resume=publish\n```\n' \
+            printf '```\ngh workflow run upstream-watch.yml -f version=%s -f resume=publish \\\n' \
                 "${version}"
+            printf '  -f run-id=<the run id that built the payload>\n```\n'
             printf '\n'
             printf 'It skips discovery, reuses the merged pin and the pushed tag, and does not\n'
             printf 'merge or tag again. Safe to repeat: the tag is compared with the merge\n'
             printf 'commit, and an existing tag that names a different commit fails hard rather\n'
             printf 'than being moved.\n'
+            printf '\n'
+            printf 'The publishing half downloads the payload from the run it is handed, so pass\n'
+            printf '`run-id`; without it the dispatch looks for artifacts in itself and fails on a\n'
+            printf 'missing artifact, which reads as a new fault and hides the original one.\n'
             printf '\n'
             printf '**Script B - start over.** Only when the merge itself has to be redone (the\n'
             printf 'squash is wrong, or the tag must be replaced). Delete the tag first, revert the\n'

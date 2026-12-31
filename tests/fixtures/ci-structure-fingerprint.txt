@@ -3,7 +3,7 @@
 # change must leave every line below byte-identical.
 # Regenerate: CI_TEXT_FINGERPRINT_WRITE=1 CI_TEXT_FINGERPRINT_REASON=<why> \
 #   bash tests/modules/ci/test_ci_text_conventions.sh
-# reason: ci: keepalive/audit jobs replace the heartbeat tag; automation-log/schedule-health scripts and the ci.yml record jobs
+# reason: upstream-watch: audit narrows to a release attempt, merge fact recorded before the API read
 judge .github/workflows/ci-s1.yml S1-RESULT=
 judge .github/workflows/ci-s2.yml S2-RESULT=
 judge .github/workflows/ci-s3.yml S3-RESULT=
@@ -2720,7 +2720,7 @@ yaml .github/workflows/upstream-watch.yml defaults = {run: {shell: bash}}
 yaml .github/workflows/upstream-watch.yml jobs = 
 yaml .github/workflows/upstream-watch.yml jobs.audit.env = 
 yaml .github/workflows/upstream-watch.yml jobs.audit.env.DRY_RUN = ${{ inputs.dry-run }}
-yaml .github/workflows/upstream-watch.yml jobs.audit.if = ${{ success() && needs.detect.outputs.changed == 'true' }}
+yaml .github/workflows/upstream-watch.yml jobs.audit.if = ${{ !cancelled() && needs.detect.outputs.changed == 'true' && needs.publish.result != 'skipped' }}
 yaml .github/workflows/upstream-watch.yml jobs.audit.needs = [detect, publish]
 yaml .github/workflows/upstream-watch.yml jobs.audit.permissions = 
 yaml .github/workflows/upstream-watch.yml jobs.audit.runs-on = ubuntu-latest
@@ -2733,6 +2733,7 @@ yaml .github/workflows/upstream-watch.yml jobs.audit.steps.[1].uses = ./.github/
 yaml .github/workflows/upstream-watch.yml jobs.audit.steps.[2].env = 
 yaml .github/workflows/upstream-watch.yml jobs.audit.steps.[2].env.GH_TOKEN = ${{ secrets.GITHUB_TOKEN }}
 yaml .github/workflows/upstream-watch.yml jobs.audit.steps.[2].env.OLD_PIN = ${{ needs.detect.outputs.current_pin }}
+yaml .github/workflows/upstream-watch.yml jobs.audit.steps.[2].env.PUBLISH = ${{ needs.publish.result }}
 yaml .github/workflows/upstream-watch.yml jobs.audit.steps.[2].env.RUN_URL = ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 yaml .github/workflows/upstream-watch.yml jobs.audit.steps.[2].env.VERSION = ${{ needs.detect.outputs.version }}
 yaml .github/workflows/upstream-watch.yml jobs.audit.steps.[2].id = audit
@@ -2823,12 +2824,12 @@ yaml .github/workflows/upstream-watch.yml jobs.issue.steps.[2].env.BUILD = ${{ n
 yaml .github/workflows/upstream-watch.yml jobs.issue.steps.[2].env.BUMP = ${{ needs.bump.result }}
 yaml .github/workflows/upstream-watch.yml jobs.issue.steps.[2].env.CHANGED = ${{ needs.detect.outputs.changed }}
 yaml .github/workflows/upstream-watch.yml jobs.issue.steps.[2].env.CI_DETECT_ERROR = ${{ needs.detect.outputs.detect-error }}
-yaml .github/workflows/upstream-watch.yml jobs.issue.steps.[2].env.CI_MERGED_SHA = ${{ needs.detect.outputs.merged-sha }}
+yaml .github/workflows/upstream-watch.yml jobs.issue.steps.[2].env.CI_MERGED_SHA = ${{ needs.merge.outputs.merged_sha || needs.detect.outputs.merged-sha }}
 yaml .github/workflows/upstream-watch.yml jobs.issue.steps.[2].env.CI_MODE = ${{ needs.detect.outputs.mode }}
-yaml .github/workflows/upstream-watch.yml jobs.issue.steps.[2].env.CI_PIN_IN_BASE = ${{ needs.detect.outputs.pin-in-base }}
+yaml .github/workflows/upstream-watch.yml jobs.issue.steps.[2].env.CI_PIN_IN_BASE = ${{ needs.merge.outputs.pin_after || needs.detect.outputs.pin-in-base }}
 yaml .github/workflows/upstream-watch.yml jobs.issue.steps.[2].env.CI_RESUME_STAGE = ${{ needs.detect.outputs.resume-stage }}
 yaml .github/workflows/upstream-watch.yml jobs.issue.steps.[2].env.CI_RUN_URL = ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-yaml .github/workflows/upstream-watch.yml jobs.issue.steps.[2].env.CI_TAG_EXISTS = ${{ needs.detect.outputs.tag-exists }}
+yaml .github/workflows/upstream-watch.yml jobs.issue.steps.[2].env.CI_TAG_EXISTS = ${{ needs.merge.outputs.tag_pushed || needs.detect.outputs.tag-exists }}
 yaml .github/workflows/upstream-watch.yml jobs.issue.steps.[2].env.CI_TAG_SHA = ${{ needs.detect.outputs.tag-sha }}
 yaml .github/workflows/upstream-watch.yml jobs.issue.steps.[2].env.CI_UPSTREAM_VERSION = ${{ needs.detect.outputs.version }}
 yaml .github/workflows/upstream-watch.yml jobs.issue.steps.[2].env.GH_TOKEN = ${{ secrets.GITHUB_TOKEN }}
@@ -2890,7 +2891,11 @@ yaml .github/workflows/upstream-watch.yml jobs.merge.env =
 yaml .github/workflows/upstream-watch.yml jobs.merge.env.DRY_RUN = ${{ inputs.dry-run }}
 yaml .github/workflows/upstream-watch.yml jobs.merge.needs = [detect, bump, build, locks]
 yaml .github/workflows/upstream-watch.yml jobs.merge.outputs = 
+yaml .github/workflows/upstream-watch.yml jobs.merge.outputs.merged_sha = ${{ steps.squash.outputs.merged_sha || steps.state.outputs.merged_sha }}
+yaml .github/workflows/upstream-watch.yml jobs.merge.outputs.pin_after = ${{ steps.after.outputs.pin_after }}
+yaml .github/workflows/upstream-watch.yml jobs.merge.outputs.skip_merge = ${{ steps.state.outputs.skip_merge }}
 yaml .github/workflows/upstream-watch.yml jobs.merge.outputs.tag = ${{ needs.detect.outputs.version }}
+yaml .github/workflows/upstream-watch.yml jobs.merge.outputs.tag_pushed = ${{ steps.tag.outputs.tag_pushed }}
 yaml .github/workflows/upstream-watch.yml jobs.merge.permissions = 
 yaml .github/workflows/upstream-watch.yml jobs.merge.runs-on = ubuntu-latest
 yaml .github/workflows/upstream-watch.yml jobs.merge.steps = 
@@ -2920,6 +2925,7 @@ yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[4].env =
 yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[4].env.GH_TOKEN = ${{ secrets.GITHUB_TOKEN }}
 yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[4].env.PR = ${{ needs.bump.outputs.pr }}
 yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[4].env.VERSION = ${{ needs.detect.outputs.version }}
+yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[4].id = squash
 yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[4].if = steps.state.outputs.skip_merge != 'true' && env.DRY_RUN != 'true'
 yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[5].env = 
 yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[5].env.SKIP_MERGE = ${{ steps.state.outputs.skip_merge }}
@@ -2932,6 +2938,7 @@ yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[6].env.GH_TOKEN = ${
 yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[6].env.MERGED_SHA = ${{ steps.state.outputs.merged_sha }}
 yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[6].env.PR = ${{ needs.bump.outputs.pr }}
 yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[6].env.VERSION = ${{ needs.detect.outputs.version }}
+yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[6].id = tag
 yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[6].if = steps.state.outputs.skip_tag != 'true' && env.DRY_RUN != 'true'
 yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[7].env = 
 yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[7].env.MERGED_SHA = ${{ steps.state.outputs.merged_sha }}
@@ -2939,13 +2946,24 @@ yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[7].env.SKIP_TAG = ${
 yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[7].env.TAG_SHA = ${{ steps.state.outputs.tag_sha }}
 yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[7].env.VERSION = ${{ needs.detect.outputs.version }}
 yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[7].if = steps.state.outputs.skip_tag == 'true' || env.DRY_RUN == 'true'
+yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[8].env = 
+yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[8].env.BASE = ${{ inputs.base || 'main' }}
+yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[8].env.GH_TOKEN = ${{ secrets.GITHUB_TOKEN }}
+yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[8].env.MERGED = ${{ steps.squash.outputs.merged }}
+yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[8].env.PIN_IN_BASE = ${{ steps.state.outputs.pin_in_base }}
+yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[8].env.SKIP_MERGE = ${{ steps.state.outputs.skip_merge }}
+yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[8].env.SQUASHED = ${{ steps.squash.outputs.merged_sha }}
+yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[8].env.VERSION = ${{ needs.detect.outputs.version }}
+yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[8].id = after
+yaml .github/workflows/upstream-watch.yml jobs.merge.steps.[8].if = ${{ !cancelled() }}
 yaml .github/workflows/upstream-watch.yml jobs.merge.timeout-minutes = 15
 yaml .github/workflows/upstream-watch.yml jobs.publish.needs = [detect, merge]
 yaml .github/workflows/upstream-watch.yml jobs.publish.permissions = 
 yaml .github/workflows/upstream-watch.yml jobs.publish.uses = ./.github/workflows/release-publish.yml
 yaml .github/workflows/upstream-watch.yml jobs.publish.with = 
-yaml .github/workflows/upstream-watch.yml jobs.publish.with.dry-run = ${{ inputs.dry-run }}
+yaml .github/workflows/upstream-watch.yml jobs.publish.with.dry-run = ${{ inputs.dry-run || false }}
 yaml .github/workflows/upstream-watch.yml jobs.publish.with.extra-notes = ${{ needs.detect.outputs.candidates }}
+yaml .github/workflows/upstream-watch.yml jobs.publish.with.run-id = ${{ inputs.run-id }}
 yaml .github/workflows/upstream-watch.yml jobs.publish.with.tag = ${{ needs.detect.outputs.version }}
 yaml .github/workflows/upstream-watch.yml jobs.publish.with.tag-policy = bare
 yaml .github/workflows/upstream-watch.yml on = 
@@ -2959,6 +2977,9 @@ yaml .github/workflows/upstream-watch.yml on.workflow_dispatch.inputs.dry-run.ty
 yaml .github/workflows/upstream-watch.yml on.workflow_dispatch.inputs.resume = 
 yaml .github/workflows/upstream-watch.yml on.workflow_dispatch.inputs.resume.default = ""
 yaml .github/workflows/upstream-watch.yml on.workflow_dispatch.inputs.resume.type = string
+yaml .github/workflows/upstream-watch.yml on.workflow_dispatch.inputs.run-id = 
+yaml .github/workflows/upstream-watch.yml on.workflow_dispatch.inputs.run-id.default = ""
+yaml .github/workflows/upstream-watch.yml on.workflow_dispatch.inputs.run-id.type = string
 yaml .github/workflows/upstream-watch.yml on.workflow_dispatch.inputs.version = 
 yaml .github/workflows/upstream-watch.yml on.workflow_dispatch.inputs.version.default = ""
 yaml .github/workflows/upstream-watch.yml on.workflow_dispatch.inputs.version.type = string

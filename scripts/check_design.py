@@ -473,6 +473,36 @@ def _permission_block(lines: list[str], index: int, indent: int) -> dict[str, st
     return declared
 
 
+def _job_lines(text: str) -> dict[str, list[str]]:
+    """{job id: the lines it declares} for the `jobs:` block, in file order.
+
+    A job id is a two-space indented key and everything up to the next one belongs to it.
+    Only the `jobs:` block is read, so a `uses:` inside a step is never a job's own.
+    """
+    jobs: dict[str, list[str]] = {}
+    in_jobs = False
+    current: str | None = None
+    for line in text.splitlines():
+        if re.match(r"^jobs:\s*(?:#.*)?$", line):
+            in_jobs = True
+            continue
+        # Anything at column 0 after `jobs:` ends it: `concurrency:` and friends.
+        if in_jobs and re.match(r"^[A-Za-z_]", line):
+            in_jobs = False
+            current = None
+        if not in_jobs:
+            continue
+        header = JOB_HEADER_RE.match(line)
+        if header:
+            current = header.group(1)
+            jobs[current] = []
+            continue
+        if current is None:
+            continue
+        jobs[current].append(line)
+    return jobs
+
+
 def _parse_workflow_permissions(text: str) -> tuple[dict[str, str], dict[str, dict]]:
     """(top-level permissions, {job id: {"permissions": map|None, "uses": ref|None}}).
 
@@ -490,28 +520,8 @@ def _parse_workflow_permissions(text: str) -> tuple[dict[str, str], dict[str, di
             break
 
     jobs: dict[str, dict] = {}
-    in_jobs = False
-    current: str | None = None
-    for line in lines:
-        if re.match(r"^jobs:\s*(?:#.*)?$", line):
-            in_jobs = True
-            continue
-        if in_jobs and re.match(r"^[A-Za-z_]", line):
-            in_jobs = False
-            current = None
-        if not in_jobs:
-            continue
-        header = JOB_HEADER_RE.match(line)
-        if header:
-            current = header.group(1)
-            jobs[current] = {"permissions": None, "uses": None, "declared": []}
-            continue
-        if current is None:
-            continue
-        jobs[current]["declared"].append(line)
-
-    for job in jobs.values():
-        declared: list[str] = job.pop("declared")
+    for job_id, declared in _job_lines(text).items():
+        job: dict = {"permissions": None, "uses": None}
         for index, line in enumerate(declared):
             # Every spelling of a job-level block: the indented mapping, `{}`, a flow mapping
             # and `read-all`/`write-all` all start on this line.
@@ -520,6 +530,7 @@ def _parse_workflow_permissions(text: str) -> tuple[dict[str, str], dict[str, di
             match = re.match(r"^    uses:\s*(\S+?)\s*(?:#.*)?$", line)
             if match:
                 job["uses"] = match.group(1).strip("\"'")
+        jobs[job_id] = job
     return (top if top is not None else dict(DEFAULT_PERMISSIONS)), jobs
 
 
@@ -660,20 +671,484 @@ def _workflow_call_permission_problems(texts: dict[str, str]) -> list[tuple[str,
     return problems
 
 
-def check_reusable_permissions(problems: Problems) -> None:
-    """No called workflow asks for a permission its caller does not grant."""
-    workflows = sorted(WORKFLOWS_DIR.glob("*.yml"))
-    if not workflows:
-        problems.add(".github/workflows", "no workflows found")
-        return
-    texts = {}
-    for path in workflows:
-        rel = str(path.relative_to(ROOT))
+# The two types GitHub evaluates instead of passing along as text. A `string` input takes
+# anything, including an empty string, so nothing about it can fail at startup.
+TYPED_INPUTS = ("boolean", "number")
+TYPED_INPUT_NOTE = (
+    "a typed input is evaluated before the called workflow exists, so the call is refused "
+    "at startup with no job in the list and no log"
+)
+# What an expression falls back to when it has no value of its own.
+FALLBACKS = {"boolean": "false", "number": "0"}
+EXPRESSION_RE = re.compile(r"^\$\{\{(?P<body>.*)\}\}$", re.S)
+COMPARISON_RE = re.compile(r"==|!=|<=|>=|<|>")
+BOOLEAN_FUNCTION_RE = re.compile(
+    r"\b(?:contains|startsWith|endsWith|success|failure|always|cancelled)\s*\("
+)
+NUMBER_LITERAL_RE = re.compile(r"-?\d+(?:\.\d+)?")
+REFERENCE_RE = re.compile(r"[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)+")
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def _strip_comment(line: str) -> str:
+    """The line up to a `#` that is not inside a quoted scalar."""
+    quote = ""
+    for index, char in enumerate(line):
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char == "#":
+            return line[:index]
+    return line
+
+
+def _split_flow(body: str) -> list[str]:
+    """Split the body of a flow mapping on its top-level commas.
+
+    Quoted scalars and nested braces have to survive the split: a `description` with a
+    comma in it is the normal case in .github/workflows, and every `${{ ... }}` holds
+    braces of its own.
+    """
+    parts: list[str] = []
+    current = ""
+    quote = ""
+    depth = 0
+    for char in body:
+        if quote:
+            current += char
+            if char == quote:
+                quote = ""
+            continue
+        if char in "\"'":
+            quote = char
+        elif char in "{[":
+            depth += 1
+        elif char in "}]":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(current)
+            current = ""
+            continue
+        current += char
+    if current.strip():
+        parts.append(current)
+    return parts
+
+
+def _flow_mapping(value: str) -> dict[str, str] | None:
+    """{key: raw value} from an inline `{...}`, or None when the value is not one."""
+    body = value.strip()
+    if not body.startswith("{") or not body.endswith("}"):
+        return None
+    mapping: dict[str, str] = {}
+    for item in _split_flow(body[1:-1]):
+        key, separator, item_value = item.partition(":")
+        if separator and key.strip():
+            mapping[key.strip()] = item_value.strip()
+    return mapping
+
+
+def _key_of(line: str) -> str:
+    """The key of a `key: value` line, or "" for a line that is not one."""
+    stripped = _strip_comment(line).strip()
+    if not stripped or stripped == "-" or stripped.startswith("- "):
+        return ""
+    key, separator, _ = stripped.partition(":")
+    if not separator:
+        return ""
+    return key.strip().strip("\"'")
+
+
+def _children(lines: list[str], index: int) -> tuple[int, int]:
+    """(first, end) of the lines nested under lines[index]."""
+    indent = _indent(lines[index])
+    end = index + 1
+    while end < len(lines):
+        line = lines[end]
+        if line.strip() and not line.lstrip().startswith("#") and _indent(line) <= indent:
+            break
+        end += 1
+    return index + 1, end
+
+
+def _find_key(lines: list[str], bounds: tuple[int, int], key: str) -> int | None:
+    """Index of the first line within `bounds` whose key is `key`, or None."""
+    for index in range(*bounds):
+        if _key_of(lines[index]) == key:
+            return index
+    return None
+
+
+def _declared_inputs(text: str) -> tuple[dict[str, str] | None, list[str]]:
+    """({input name: declared type} under `on.workflow_call`, unparsed shapes).
+
+    None means the block is written in a shape this check has no model for, which has to
+    be reported: an input that was not read is an argument nobody judged. A file without
+    a `workflow_call` trigger answers {}, because it declares no input at all - every
+    argument it is given is undeclared, and the caller side reports that.
+    """
+    lines = text.splitlines()
+    on_index = next(
+        (index for index, line in enumerate(lines) if ON_LINE_RE.match(line)), None
+    )
+    if on_index is None:
+        return {}, []
+    on_inline = _strip_comment(lines[on_index]).split(":", 1)[1].strip()
+    if on_inline:
+        if "workflow_call" not in on_inline:
+            return {}, []
+        return None, [
+            f"line {on_index + 1}: on: is written inline ({on_inline}), a shape "
+            "this check cannot read"
+        ]
+    call_index = _find_key(lines, _children(lines, on_index), "workflow_call")
+    if call_index is None:
+        return {}, []
+    call_inline = _strip_comment(lines[call_index]).split(":", 1)[1].strip()
+    if call_inline:
+        return None, [
+            f"line {call_index + 1}: on.workflow_call is written inline ({call_inline}), "
+            "a shape this check cannot read"
+        ]
+    inputs_index = _find_key(lines, _children(lines, call_index), "inputs")
+    if inputs_index is None:
+        return {}, []
+    inline = _strip_comment(lines[inputs_index]).split(":", 1)[1].strip()
+    if inline:
+        return None, [
+            f"line {inputs_index + 1}: the workflow_call inputs block is written inline "
+            f"({inline}), a shape this check cannot read"
+        ]
+    declared: dict[str, str] = {}
+    declared_at: dict[str, int] = {}
+    problems: list[str] = []
+    first, end = _children(lines, inputs_index)
+    item_indent: int | None = None
+    current: str | None = None
+    for index in range(first, end):
+        line = lines[index]
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indent = _indent(line)
+        if item_indent is None:
+            item_indent = indent
+        name = _key_of(line)
+        if indent <= item_indent:
+            if not name:
+                problems.append(
+                    f"line {index + 1}: an entry of on.workflow_call.inputs is not a "
+                    "`name:` line"
+                )
+                current = None
+                continue
+            current = name
+            declared[name] = ""
+            declared_at[name] = index + 1
+            inline = _strip_comment(line).split(":", 1)[1].strip()
+            if inline:
+                flow = _flow_mapping(inline)
+                if flow is None:
+                    problems.append(
+                        f"line {index + 1}: input {name!r} is written as {inline}, "
+                        "a shape this check cannot read"
+                    )
+                else:
+                    declared[name] = flow.get("type", "").strip("\"'")
+            continue
+        if current is None:
+            continue
+        if not declared.get(current, "") and name == "type":
+            declared[current] = _strip_comment(line).split(":", 1)[1].strip().strip("\"'")
+    for name, type_ in declared.items():
+        if not type_:
+            problems.append(
+                f"line {declared_at[name]}: input {name!r} declares no type this check "
+                "can read, so no argument of it can be judged"
+            )
+    return declared, problems
+
+
+def _with_entries(
+    lines: list[str], index: int, job: str
+) -> tuple[dict[str, str], list[str]]:
+    """({input name: raw argument} from the job-level `with:` at `index`, unparsed)."""
+    entries: dict[str, str] = {}
+    problems: list[str] = []
+    first, end = _children(lines, index)
+    item_indent: int | None = None
+    current: str | None = None
+    for cursor in range(first, end):
+        line = lines[cursor]
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indent = _indent(line)
+        if item_indent is None:
+            item_indent = indent
+        name = _key_of(line)
+        if indent <= item_indent:
+            if not name:
+                problems.append(
+                    f"job {job!r}: the with: line {line.strip()!r} was not parsed"
+                )
+                current = None
+                continue
+            current = name
+            entries[name] = _strip_comment(line).split(":", 1)[1].strip()
+            continue
+        if current is None:
+            continue
+        # A nested mapping or a block scalar: the argument is written on the following
+        # lines, and this check reads one line per argument.
+        problems.append(
+            f"job {job!r}: the with: entry {current!r} was not parsed: its value is "
+            "written on the following lines, and this check reads one line per argument"
+        )
+        entries.pop(current, None)
+        current = None
+    return entries, problems
+
+
+def _job_calls(text: str) -> tuple[dict[str, dict], list[str]]:
+    """({job id: {"uses": ref|None, "with": {name: value}|None}}, unparsed shapes).
+
+    `with:` is read wherever it sits in the job: the keys of a job are a mapping, and
+    upstream-watch.yml writes `uses:`, then `permissions:`, then `with:`.
+    """
+    calls: dict[str, dict] = {}
+    problems: list[str] = []
+    for job_id, declared in _job_lines(text).items():
+        call: dict = {"uses": None, "with": None}
+        for index, line in enumerate(declared):
+            match = re.match(r"^    uses:\s*(\S+?)\s*(?:#.*)?$", line)
+            if match:
+                call["uses"] = match.group(1).strip("\"'")
+            if not re.match(r"^    with:", line):
+                continue
+            inline = _strip_comment(line).split(":", 1)[1].strip()
+            if inline:
+                flow = _flow_mapping(inline)
+                if flow is None:
+                    problems.append(
+                        f"job {job_id!r}: its inline with: {inline!r} was not parsed"
+                    )
+                    continue
+                call["with"] = flow
+                continue
+            entries, entry_problems = _with_entries(declared, index, job_id)
+            call["with"] = entries
+            problems.extend(entry_problems)
+        calls[job_id] = call
+    return calls, problems
+
+
+def _unquote(value: str) -> str:
+    body = value.strip()
+    if len(body) >= 2 and body[0] == body[-1] and body[0] in "\"'":
+        return body[1:-1]
+    return body
+
+
+def _literal_fits(value: str, declared: str) -> bool:
+    """Whether a literal is a value the declared type accepts."""
+    body = _unquote(value)
+    if declared == "boolean":
+        return body.lower() in ("true", "false")
+    return bool(NUMBER_LITERAL_RE.fullmatch(body))
+
+
+def _expression_fits(body: str, declared: str) -> bool:
+    """Whether the inside of a `${{ }}` always yields a value of the declared type.
+
+    A fallback is what makes an expression definite, and only a fallback of the right
+    type does: `inputs.x || false` is a boolean, `inputs.x || ""` is still a string. A
+    comparison, a boolean function or a literal is a boolean without needing one.
+    """
+    stripped = body.strip()
+    # `&&` returns one of its operands, not a boolean: `inputs.x && true` is the empty
+    # string when `inputs.x` is, so the call it feeds is refused exactly as a bare
+    # expression is. Only a trailing boolean fallback pins the result.
+    if "&&" in stripped:
+        if "||" not in stripped:
+            return False
+        return _literal_fits(stripped.rsplit("||", 1)[1], declared)
+    # A comparison makes the result boolean wherever it appears, including inside a
+    # fallback: `(inputs.x || 'false') == 'true'` is a boolean although `||` precedes it.
+    if declared == "boolean" and COMPARISON_RE.search(stripped):
+        return True
+    if "||" in body:
+        return _literal_fits(body.rsplit("||", 1)[1], declared)
+    if declared == "boolean":
+        if BOOLEAN_FUNCTION_RE.search(stripped):
+            return True
+        if stripped.startswith("!"):
+            return True
+        return bool(re.search(r"(?<![\w.-])(?:true|false)(?![\w.-])", stripped, re.IGNORECASE))
+    return bool(NUMBER_LITERAL_RE.fullmatch(_unquote(body)))
+
+
+def _fallback_suggestion(body: str, declared: str) -> str:
+    match = REFERENCE_RE.search(body)
+    reference = match.group(0) if match else "inputs.value"
+    return f"${{{{ {reference} || {FALLBACKS[declared]} }}}}"
+
+
+def _argument_message(
+    job: str, name: str, target: str, declared: str, argument: str
+) -> str:
+    """The problem an argument poses for a typed input, or "" when it fits.
+
+    Three shapes fail and each fails for its own reason, so each gets its own sentence:
+    nothing to pass, an expression with no value of its own, and a literal of the wrong
+    type. The message carries the caller, the job, the input and the value, because the
+    run that refused the call produced no log to look them up in.
+    """
+    body = argument.strip()
+    where = (
+        f"job {job!r} passes {argument!r} for input {name!r} of {target} "
+        f"(type: {declared})"
+    )
+    if not body or not _unquote(body):
+        return (
+            f"job {job!r} passes an empty value for input {name!r} of {target} "
+            f"(type: {declared}): {TYPED_INPUT_NOTE}"
+        )
+    expression = EXPRESSION_RE.match(body)
+    if expression is None:
+        if _literal_fits(body, declared):
+            return ""
+        expected = "true or false" if declared == "boolean" else "a number"
+        return f"{where}, which is not {expected}: {TYPED_INPUT_NOTE}"
+    inner = expression.group("body")
+    if _expression_fits(inner, declared):
+        return ""
+    return (
+        f"{where}, and that expression has no fallback: a bare context can evaluate to "
+        f"an empty string, and {TYPED_INPUT_NOTE} - write it as "
+        f"{_fallback_suggestion(inner, declared)}"
+    )
+
+
+def _workflow_call_input_problems(texts: dict[str, str]) -> list[tuple[str, str]]:
+    """(workflow, message) for every argument a typed input cannot accept.
+
+    GitHub types the argument before the called workflow exists. A `boolean` input given
+    `${{ inputs.dry-run }}` on a `schedule` run is evaluated to the empty string, and the
+    call is then not made at all: no job in the list, no log, `needs.<job>.result` reads
+    `failure` with nothing behind it. That is how the 25.12.3 upstream release was lost -
+    the file looks right, and the run page answers only "This run likely failed because
+    of a workflow file issue". An argument name the called workflow does not declare is
+    refused by the same evaluation, so the two are one check: both are startup failures
+    this tree would otherwise rediscover by losing a run.
+
+    The declarations are read from every file first, because a caller and its callee are
+    unrelated positions in the same directory.
+    """
+    problems: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def report(workflow: str, message: str) -> None:
+        if (workflow, message) not in seen:
+            seen.add((workflow, message))
+            problems.append((workflow, message))
+
+    declared: dict[str, dict[str, str] | None] = {}
+    for name, text in texts.items():
+        inputs, messages = _declared_inputs(text)
+        for message in messages:
+            report(name, message)
+        declared[name] = inputs
+
+    for name, text in texts.items():
+        calls, messages = _job_calls(text)
+        for message in messages:
+            report(name, message)
+        declared_local = sum(1 for line in text.splitlines() if LOCAL_USES_RE.match(line))
+        parsed_local = sum(1 for call in calls.values() if call["uses"])
+        if declared_local > parsed_local:
+            report(
+                name,
+                f"{declared_local - parsed_local} local `uses:` line(s) were not parsed: "
+                "check the indentation and the quoting of the job that carries one",
+            )
+        for job_id, call in calls.items():
+            uses = call["uses"]
+            if not uses or not uses.startswith(WORKFLOW_REF_PREFIX):
+                if call["with"]:
+                    report(
+                        name,
+                        f"job {job_id!r} has a with: block but is not a reusable call: "
+                        "nothing here can check the arguments",
+                    )
+                continue
+            target = uses[len(WORKFLOW_REF_PREFIX):]
+            if target not in declared:
+                # A call to a workflow this check cannot read - a subdirectory, which
+                # GitHub does not run, or a file that is not there - is reported rather
+                # than skipped: a call whose declarations are unknown is an unchecked call,
+                # and the permission guard's own message does not tell this one's reader
+                # that the arguments went unexamined.
+                report(
+                    name,
+                    f"job {job_id!r} calls {target}, which this check cannot read: the "
+                    "arguments are unexamined, and a reusable workflow outside "
+                    ".github/workflows/ cannot run at all",
+                )
+                continue
+            inputs = declared[target]
+            if inputs is None:
+                continue
+            for input_name, argument in (call["with"] or {}).items():
+                if input_name not in inputs:
+                    report(
+                        name,
+                        f"job {job_id!r} passes {input_name!r}, which {target} does not "
+                        "declare under on.workflow_call.inputs, so the call is refused at "
+                        "startup with no job in the list and no log",
+                    )
+                    continue
+                if inputs[input_name] not in TYPED_INPUTS:
+                    continue
+                message = _argument_message(
+                    job_id, input_name, target, inputs[input_name], argument
+                )
+                if message:
+                    report(name, message)
+    return problems
+
+
+def _workflow_texts(problems: Problems) -> dict[str, str]:
+    """{file name: text} for every workflow; the ones that cannot be read are reported."""
+    texts: dict[str, str] = {}
+    for path in sorted(WORKFLOWS_DIR.glob("*.yml")):
         try:
             texts[path.name] = path.read_text(encoding="utf-8")
         except OSError as exc:  # noqa: BLE001 - report instead of crashing
-            problems.add(rel, f"cannot be read: {exc}")
+            problems.add(str(path.relative_to(ROOT)), f"cannot be read: {exc}")
+    return texts
+
+
+def check_reusable_permissions(problems: Problems) -> None:
+    """No called workflow asks for a permission its caller does not grant."""
+    if not sorted(WORKFLOWS_DIR.glob("*.yml")):
+        problems.add(".github/workflows", "no workflows found")
+        return
+    texts = _workflow_texts(problems)
     for name, message in _workflow_call_permission_problems(texts):
+        problems.add(f".github/workflows/{name}", message)
+
+
+def check_reusable_input_types(problems: Problems) -> None:
+    """No caller passes a possibly empty or mistyped argument to a typed input."""
+    if not sorted(WORKFLOWS_DIR.glob("*.yml")):
+        problems.add(".github/workflows", "no workflows found")
+        return
+    texts = _workflow_texts(problems)
+    for name, message in _workflow_call_input_problems(texts):
         problems.add(f".github/workflows/{name}", message)
 
 
@@ -831,6 +1306,7 @@ CHECKS = {
     "debug-ssh": check_debug_ssh,
     "workflow-expressions": check_workflow_expressions,
     "reusable-permissions": check_reusable_permissions,
+    "reusable-input-types": check_reusable_input_types,
     "docs-style": check_docs_style,
 }
 

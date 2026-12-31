@@ -19,6 +19,9 @@ name: Firmware CI - Upstream Watch
 # finishes a release whose merge and tag already happened. `detect` reports the state the
 # recovery continues from (pin in the base branch, merge commit, tag) instead of
 # rediscovering a release, and `merge` splits its idempotency into skip-merge and skip-tag.
+# A recovery dispatched from main has no build of its own, so `run-id` names the run whose
+# artifacts are the built bytes: `publish` downloads them from there instead of from a run
+# that built nothing.
 #
 # The build runs ci.yml through `workflow_call` with `upstream_version`, so the branch and
 # this run cannot disagree about which upstream release is being built; the PR carries only
@@ -58,6 +61,10 @@ on:
         default: "main"
       resume:
         description: "Recover a failed run: empty discovers, merge re-runs from the merge, publish finishes a merged release"
+        type: string
+        default: ""
+      run-id:
+        description: "Recovery: publish an existing build run's artifacts instead of this run's (its run id; empty uses this run)"
         type: string
         default: ""
 
@@ -462,6 +469,15 @@ jobs:
       pull-requests: write
     outputs:
       tag: ${{ needs.detect.outputs.version }}
+      # The facts a recovery report needs are facts about the state *after* this job, not the
+      # state `detect` read before it: a run that merged and then failed to publish must not
+      # be described as "nothing was merged". A later job can only read a step output, so
+      # each line below is written by the step that knows it, and an empty value means "that
+      # step did not run" - the report then falls back to what `detect` read.
+      merged_sha: ${{ steps.squash.outputs.merged_sha || steps.state.outputs.merged_sha }}
+      tag_pushed: ${{ steps.tag.outputs.tag_pushed }}
+      skip_merge: ${{ steps.state.outputs.skip_merge }}
+      pin_after: ${{ steps.after.outputs.pin_after }}
     # The rehearsal switch lives at job level so the two steps that would publish cannot
     # read it as anything but a boolean string: an `if:` on the step reads `env`, not
     # `inputs`, and `inputs.dry-run` on a schedule run is empty rather than "false".
@@ -535,6 +551,7 @@ jobs:
       # runs the state check, the diff guard and the build, and the run page says why the
       # step did not merge.
       - name: Squash merge the pull request
+        id: squash
         if: steps.state.outputs.skip_merge != 'true' && env.DRY_RUN != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -546,6 +563,32 @@ jobs:
             --subject "chore(ci): pin upstream ${VERSION}" \
             --body "Automatic upstream release: pin ${VERSION}, lockfiles moved, build green."
           gh pr view "${PR}" --json state,mergedAt --jq '.state + " " + (.mergedAt // "")'
+          # The merge itself is the fact, and it is recorded before anything is read back:
+          # a report that learns "merged" only from a later API call would turn a slow API
+          # into "nothing was merged", which is the one sentence a reader must never get
+          # wrong. The commit id below is a separate, fallible read; failing it fails the
+          # job, not the fact.
+          printf 'merged=true\n' >>"${GITHUB_OUTPUT}"
+          # The commit the squash produced, read back from the API: the tag, the release and
+          # the failure report all need it, and a job that comes later can only read it as
+          # an output. A pull request the API cannot report a merge commit for is a fact
+          # the report cannot state, so it is refused here instead of going out as unknown.
+          # Read back with a bounded retry: the API reports the merge commit a moment after
+          # the merge returns, and a single read has been seen to answer null.
+          sha=""
+          attempt=1
+          while [ "${attempt}" -le 5 ]; do
+            sha="$(gh pr view "${PR}" --json mergeCommit --jq '.mergeCommit.oid' || true)"
+            [ -n "${sha}" ] && [ "${sha}" != "null" ] && break
+            sleep "${attempt}"
+            attempt=$((attempt + 1))
+          done
+          [ -n "${sha}" ] && [ "${sha}" != "null" ] || {
+            echo "the merged pull request reports no merge commit" >&2
+            exit 1
+          }
+          printf 'merged_sha=%s\n' "${sha}" >>"${GITHUB_OUTPUT}"
+          echo "merged ${PR} as ${sha}"
 
       - name: Report the skipped squash merge
         if: steps.state.outputs.skip_merge == 'true' || env.DRY_RUN == 'true'
@@ -569,6 +612,7 @@ jobs:
       # A bare X.Y.Z tag: the release is identified by the system version, and a bare tag
       # never matches the v* line, so tagging cannot start a second release.
       - name: Tag the merged commit
+        id: tag
         if: steps.state.outputs.skip_tag != 'true' && env.DRY_RUN != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -602,6 +646,8 @@ jobs:
             [ -n "${existing}" ] || existing="$(git ls-remote --tags origin "refs/tags/${VERSION}" | awk '{ print $1; exit }')"
             if [ "${existing}" = "${sha}" ]; then
               echo "tag ${VERSION} already names ${sha}; nothing to do"
+              # Nothing is written: this run did not push a tag, and the report reads the
+              # tag state `detect` observed when the output is empty.
               exit 0
             fi
             echo "tag ${VERSION} points at ${existing}, not at ${sha}: tags are immutable, refusing to force one" >&2
@@ -613,6 +659,7 @@ jobs:
           git tag -a "${VERSION}" -m "ImmortalWrt ${VERSION} through the N5105 AB Firmware pipeline" "${sha}"
           git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/${VERSION}"
           echo "tagged ${sha} as ${VERSION}"
+          printf 'tag_pushed=true\n' >>"${GITHUB_OUTPUT}"
 
       - name: Report the skipped tag
         if: steps.state.outputs.skip_tag == 'true' || env.DRY_RUN == 'true'
@@ -635,6 +682,42 @@ jobs:
             printf 'A rehearsal still publishes a draft release from the build artifacts.\n'
           } >>"${GITHUB_STEP_SUMMARY}"
 
+      # What the base branch holds once this job is done, which is not what `detect` read
+      # before it. The step runs even when an earlier one failed (`!cancelled()`): a run that
+      # stopped halfway still has a state, and the failure report has to state it instead of
+      # guessing. It writes nothing to the repository - it only publishes what happened.
+      - name: Record the post-merge state
+        id: after
+        if: ${{ !cancelled() }}
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+          SKIP_MERGE: ${{ steps.state.outputs.skip_merge }}
+          PIN_IN_BASE: ${{ steps.state.outputs.pin_in_base }}
+          MERGED: ${{ steps.squash.outputs.merged }}
+          SQUASHED: ${{ steps.squash.outputs.merged_sha }}
+          BASE: ${{ inputs.base || 'main' }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # "The merge landed" has two spellings: this run squashed the pull request, or the
+          # squash had already landed and `merge-state` said so. In both, the base branch now
+          # carries this version, and that is the fact the recovery report reads.
+          pin="${PIN_IN_BASE}"
+          if [ "${SKIP_MERGE}" = "true" ] || [ "${MERGED}" = "true" ] || [ -n "${SQUASHED}" ]; then
+            pin="${VERSION}"
+          fi
+          # Last line of defence, and the only one that depends on no step output at all: ask
+          # the base branch what it pins now. A run whose squash landed and then failed still
+          # reports the merge, because the branch - not a step output - is the state.
+          if [ "${pin}" != "${VERSION}" ]; then
+            remote_pin="$(gh api "repos/${GITHUB_REPOSITORY}/contents/.github/upstream-pin.conf?ref=${BASE}" \
+              --jq .content 2>/dev/null | base64 -d 2>/dev/null \
+              | sed -n 's/^UPSTREAM_VERSION=//p' | tr -d '[:space:]' || true)"
+            [ "${remote_pin}" = "${VERSION}" ] && pin="${VERSION}"
+          fi
+          printf 'pin_after=%s\n' "${pin}" >>"${GITHUB_OUTPUT}"
+          echo "the base branch pins ${pin:-unknown} after this job"
+
   # Same implementation as the v* release line, same preflight: the two lines cannot drift.
   publish:
     name: Publish
@@ -649,7 +732,18 @@ jobs:
       tag: ${{ needs.detect.outputs.version }}
       tag-policy: bare
       extra-notes: ${{ needs.detect.outputs.candidates }}
-      dry-run: ${{ inputs.dry-run }}
+      # A typed input is *evaluated* before the called workflow exists: `dry-run` is a
+      # boolean, so an empty string is not coerced, it is a refused call - no job in the
+      # list, no log, `needs.publish.result` reads `failure` and there is nothing to read
+      # (that is how the 25.12.3 release was lost). A scheduled run has no dispatcher, so
+      # the `inputs` context is empty there and a bare `inputs.dry-run` is exactly that
+      # empty string; the fallback makes the argument a boolean on both triggers and leaves
+      # a dispatched true/false untouched, so a rehearsal stays a rehearsal.
+      dry-run: ${{ inputs.dry-run || false }}
+      # The artifacts a recovery publishes are the ones the failed run built, and a dispatch
+      # from main can reach them only by id. Empty on the schedule, which the publisher
+      # reads as "use this run's artifacts".
+      run-id: ${{ inputs.run-id }}
 
   # The audit row is written after the release exists, because both halves of it - the
   # upstream version that was detected and the release that was published - are only true
@@ -662,7 +756,13 @@ jobs:
   audit:
     name: Record the Upstream Event
     needs: [detect, publish]
-    if: ${{ success() && needs.detect.outputs.changed == 'true' }}
+    # `!cancelled()`, not `success()`: this job writes the run's record, and the runs whose
+    # record was missing were exactly the ones whose `publish` failed - a job that only runs
+    # after a green run cannot record a red one. A cancelled run writes nothing, because the
+    # event it would record did not happen. `publish != 'skipped'` keeps the row about a
+    # release attempt: a run that died in `bump` or `build` never reached the publishing half,
+    # and its red run page - not this log - is where that belongs.
+    if: ${{ !cancelled() && needs.detect.outputs.changed == 'true' && needs.publish.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -686,19 +786,32 @@ jobs:
           VERSION: ${{ needs.detect.outputs.version }}
           OLD_PIN: ${{ needs.detect.outputs.current_pin }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # The result column is this job's decision, made from the publishing job's own
+          # result: the job runs on a failed publish precisely so that the row says so.
+          PUBLISH: ${{ needs.publish.result }}
         run: |
           set -euo pipefail
           # The release URL is the thing a reader wants to click; the run URL is the fallback
           # when the API cannot answer, and a row without a link is not an audit row.
           link="$(gh release view "${VERSION}" --json url --jq .url 2>/dev/null || true)"
           [ -n "${link}" ] || link="${RUN_URL}"
-          result="released"
-          [ "${DRY_RUN}" != "true" ] || result="rehearsed"
+          # Three outcomes, three rows: a release that was only rehearsed, a release that was
+          # published, and a run whose publish job failed. The log is the file a reader
+          # trusts, so it may not say "released" for a run that published nothing.
+          if [ "${DRY_RUN}" = "true" ]; then
+            result="rehearsed"
+          elif [ "${PUBLISH}" = "success" ]; then
+            result="released"
+          else
+            result="failed"
+          fi
           bash scripts/ci/automation-log.sh append --event upstream \
             --version "${VERSION}" --old-pin "${OLD_PIN}" --result "${result}" --link "${link}" \
             2>&1 | tee -a "${CI_LOG_DIR}/audit.log"
-          if [ "${DRY_RUN}" = "true" ]; then
-            echo "rehearsal: the release row is not written, there is no published release"
+          # A rehearsal publishes a draft and a failed publish publishes nothing: neither has
+          # a release row to write, and the result column already says which case this was.
+          if [ "${DRY_RUN}" = "true" ] || [ "${PUBLISH}" != "success" ]; then
+            echo "no release row: this run's result is ${result}"
             exit 0
           fi
           assets="$(gh release view "${VERSION}" --json assets --jq '.assets | length' 2>/dev/null || true)"
@@ -783,9 +896,14 @@ jobs:
           # its reason row when discovery itself is what failed.
           CI_DETECT_ERROR: ${{ needs.detect.outputs.detect-error }}
           CI_RESUME_STAGE: ${{ needs.detect.outputs.resume-stage }}
-          CI_PIN_IN_BASE: ${{ needs.detect.outputs.pin-in-base }}
-          CI_MERGED_SHA: ${{ needs.detect.outputs.merged-sha }}
-          CI_TAG_EXISTS: ${{ needs.detect.outputs.tag-exists }}
+          # Read from the job that did the merge, not from `detect`: those values were read
+          # before the squash, so a run that merged and then failed would describe itself as
+          # "nothing was merged" - the one sentence an on-call acts on. The fallback covers
+          # the case where `merge` did not run (or wrote nothing), which is the only case
+          # where what `detect` read is still the live state.
+          CI_PIN_IN_BASE: ${{ needs.merge.outputs.pin_after || needs.detect.outputs.pin-in-base }}
+          CI_MERGED_SHA: ${{ needs.merge.outputs.merged_sha || needs.detect.outputs.merged-sha }}
+          CI_TAG_EXISTS: ${{ needs.merge.outputs.tag_pushed || needs.detect.outputs.tag-exists }}
           CI_TAG_SHA: ${{ needs.detect.outputs.tag-sha }}
         run: |
           set -euo pipefail

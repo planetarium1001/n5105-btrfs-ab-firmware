@@ -596,7 +596,10 @@ assert_eq "$(count_problems structure)" "0" \
 # was regenerated: it is fine, but it has to be a deliberate review, not a silent drift.
 assert_eq "$(info_of packages)" "15" "ac-1 the lockfile pins the 15 packages of the closure"
 assert_eq "$(info_of files)" "15" "ac-1 each package contributes one file to the image"
-assert_eq "$(info_of bytes)" "3851431" "ac-1 the toolset is 3,851,431 bytes of programs and libraries"
+# 3,855,527: the release this lockfile pins moved to upstream 25.12.3 on 2026-12-30, and the
+# watch regenerated the closure in the same run that asserted it. The number is the deliberate
+# review this line asks for, not a silent drift.
+assert_eq "$(info_of bytes)" "3855527" "ac-1 the toolset is 3,855,527 bytes of programs and libraries"
 assert_eq "$(info_of applets)" "119" "ac-1 the busybox applet table carries 119 names"
 assert_eq "$(info_of probe_files)" "5" "ac-1 the S1 probe carries only 5 files, not the partition tools"
 assert_eq "$(info_of boot_files)" "15" "ac-1 the boot toolset carries all 15 files"

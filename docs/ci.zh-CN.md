@@ -19,7 +19,7 @@ Linux 机器上复现。本页是地图：跑哪个文件、每个阶段证明�
 | `ci.yml` | 推送或对 `main` 的 PR、`workflow_dispatch`（`stage`、`upstream_version`）、`workflow_call` | 自身没有：它调用各阶段 | 日常验证，或失败运行中的单个阶段（`-f stage=s3`） |
 | `ci-debug.yml` | 仅 `workflow_dispatch`（`stage`、`boot_timeout`） | `debug-session`、`debug-<stage>-logs` | 需要在 runner 上开交互式 SSH 会话、某个阶段需要人眼时 |
 | `release.yml` | 推送 `v*` tag | 发布资产 | 发布本项目自己的版本 |
-| `upstream-watch.yml` | `schedule`（`0 16 * * *`）与 `workflow_dispatch`（`version`、`dry-run`、`base`、`resume`） | 以上游版本命名的发布，或一个 `[auto-release]` issue | 每日上游发布，或它的彩排 |
+| `upstream-watch.yml` | `schedule`（`0 16 * * *`）与 `workflow_dispatch`（`version`、`dry-run`、`base`、`resume`、`run-id`） | 以上游版本命名的发布，或一个 `[auto-release]` issue | 每日上游发布，或它的彩排 |
 
 schedule 是 `0 16 * * *`：UTC 16:00，也就是北京零点。偏移写进 cron 里，没有 `timezone:`
 字段，因为本仓库钉住的 actionlint 不保证认识这个较新的键。GitHub 的 `schedule` 触发是尽力
@@ -297,6 +297,32 @@ schedule 是 `0 16 * * *`：UTC 16:00，即北京零点。GitHub 的 `schedule` 
 - `publish` 以 `tag-policy: bare` 调用 `release-publish.yml`。
 - `audit` 写审计日志里的 `upstream` 与 `release` 行。
 
+### 自动分支上的那个 PR
+
+`bump` 用 `GITHUB_TOKEN` 推送。这种推送不会自己启动工作流，因此它开的 PR 上不可能有真实的
+`ci.yml` 判决。`merge` 也不等这个判决：它合并的就是同一次运行里 `build` 证明过的内容，diff
+守卫把范围钉死在上面那四个文件。
+
+平台对这件事并不一致。2026-12-30 它确实为 `auto/upstream-25.12.3` 造了两次运行，各自零个 job、
+结论 `failure`；运行页面只写 "This run likely failed because of a workflow file issue"，也没有
+日志。没有 job 的运行不是判决：证明看 `build`，那条分支的检查列表当噪音。
+
+### 恢复一次失败的发布
+
+`resume=merge` 从合并处重跑整张图；`resume=publish` 只收尾一次已经合并过的发布。发布那一半从
+调用它的运行里取产物，因此不重新构建的恢复必须点名构建过的那次运行：
+
+```sh
+gh workflow run upstream-watch.yml -f version=25.12.3 -f resume=publish -f run-id=<build run id>
+```
+
+不带 `run-id` 时，dispatch 会在自己这次运行里找产物，找不到，然后以缺产物失败——那个错误和最初
+的故障毫无关系。
+
+带 `run-id` 的恢复发布的是那次运行构建出来的东西。便捷镜像 `image-install-wan-ssh` 只在发布
+运行本身就是构建运行时才会下载，因此恢复出来的发布不含它，release 说明里也不会提。要这个镜像
+时应当重建，而不是走恢复。
+
 三个问题对应的命令：
 
 ```sh
@@ -351,8 +377,11 @@ commit。有新发布则要付五阶段构建（实测端到端 18 分钟）加 
 
 - `scripts/ci/automation-log.sh` 独占所有写入：表头只在建文件时写一次，行只追加。
 - cell 里的 `|` 转义成 `\|`，多行 cell 折叠成一行，因为列数悄悄漂移的表格比没有表格更糟。
-- 在 `upstream-watch.yml` 里，`audit` job 在 `publish` 返回后写 `upstream` 行，只有不是彩排
-  时才写 `release` 行。彩排的行写 `result=rehearsed`，且不写 release 行。
+- 在 `upstream-watch.yml` 里，`audit` job 在 `publish` 返回后写 `upstream` 行，publish 失败时
+  同样执行——缺行的正是那些红了的运行。三态一列：`released`、`rehearsed`、`failed`。彩排与
+  发布失败都不写 `release` 行，因为两者都没有发布出东西。
+- 根本没走到发布阶段的运行（`bump`、`build` 或 `locks` 失败，`publish` 被跳过）不写行：那次
+  红运行的页面才是它该出现的地方，日志若记下它就会声称一次并未发生的发布尝试。
 - 在 `ci.yml` 里，`audit` job 在推送 `main` 命中那四条路径时写 `platform` 行，否则什么都不
   写。
 - `platform` 行读的是两提交检出下的 `HEAD^1..HEAD`：一次 push 含多个提交时只判断最后
@@ -402,6 +431,9 @@ report——外加 `schedule-state`，它回答每日 watch 是否还开着。
   例外是 `audit` job，它申请 `contents: write`，且只在推送到 `main` 时运行。
 - **caller 的 permissions 是上限。** 被调的 job 不能申请超过调用者授予的权限。越权会让整次运行
   在启动阶段失败，既没有 job 列表，也没有日志。
+- **类型化输入要拿到类型化的值。** 空表达式（如 `schedule` 下的 `${{ inputs.dry-run }}`）喂给
+  `boolean`/`number` 输入会被拒绝：没有 job 列表也没有日志。加兜底；
+  `check_design.py reusable-input-types` 会点名其余调用。
 - **本仓库如何满足。** `release.yml` 与 `upstream-watch.yml` 调用 `ci.yml` 时同时授予
   `contents: write` 与 `actions: read`，因为 `audit` 与 `report` job 分别需要这两项。
   `scripts/check_design.py reusable-permissions` 对放不下的调用直接失败。

@@ -20,7 +20,7 @@ Seventeen files under `.github/workflows/`. Four can start a run; the other thir
 | `ci.yml` | push or pull request to `main`, `workflow_dispatch` (`stage`, `upstream_version`), `workflow_call` | none of its own: it calls the stages | everyday validation, or one stage of a failed run (`-f stage=s3`) |
 | `ci-debug.yml` | `workflow_dispatch` only (`stage`, `boot_timeout`) | `debug-session`, `debug-<stage>-logs` | an interactive SSH session on a runner, when a stage needs eyes |
 | `release.yml` | push of a `v*` tag | the release assets | releasing this project's own version |
-| `upstream-watch.yml` | `schedule` (`0 16 * * *`) and `workflow_dispatch` (`version`, `dry-run`, `base`, `resume`) | a release named after the upstream version, or one `[auto-release]` issue | the daily upstream release, or a rehearsal of it |
+| `upstream-watch.yml` | `schedule` (`0 16 * * *`) and `workflow_dispatch` (`version`, `dry-run`, `base`, `resume`, `run-id`) | a release named after the upstream version, or one `[auto-release]` issue | the daily upstream release, or a rehearsal of it |
 
 The schedule is `0 16 * * *`: UTC 16:00, which is Beijing midnight. The offset is written into
 the cron and there is no `timezone:` field, because the actionlint this repository pins is not
@@ -310,6 +310,37 @@ The jobs:
 - `publish` calls `release-publish.yml` with `tag-policy: bare`.
 - `audit` writes the `upstream` and `release` rows of the automation log.
 
+### The pull request on the automatic branch
+
+`bump` pushes with `GITHUB_TOKEN`. A push made with that token starts no workflow of its own, so
+the pull request it opens carries no real `ci.yml` verdict. Then `merge` does not wait for one
+either: it merges what `build` proved in the same run. The diff guard fixes that set to the
+four files above.
+
+The platform is not consistent about this. On 2026-12-30 it did create two runs for
+`auto/upstream-25.12.3`, each with no jobs at all and the conclusion `failure`; the run page
+says only "This run likely failed because of a workflow file issue" and no log exists. A run
+with no jobs is not a verdict: read `build` for the proof, and treat that branch's check list
+as noise.
+
+### Recovering a failed release
+
+`resume=merge` re-runs the graph from the merge; `resume=publish` finishes a release that
+already merged. The publishing half downloads the payload from the calling run, so a recovery
+that does not rebuild has to name the run that did:
+
+```sh
+gh workflow run upstream-watch.yml -f version=25.12.3 -f resume=publish -f run-id=<build run id>
+```
+
+Without `run-id` the dispatch looks for artifacts in itself, finds none, and fails on a missing
+artifact - an error that says nothing about the original failure.
+
+A `run-id` recovery publishes what that run built. The convenience image
+`image-install-wan-ssh` is downloaded only when the publishing run is the build run itself, so
+a recovered release ships without it and its notes do not say so. Rebuild instead of recovering
+when that image matters.
+
 Commands for the three questions:
 
 ```sh
@@ -373,9 +404,13 @@ Who writes it:
   created, and rows are only appended.
 - A `|` inside a cell is escaped to `\|`, and a multi-line cell is folded into one line, because
   a table whose column count drifts is worse than no table.
-- In `upstream-watch.yml`, the `audit` job writes the `upstream` row after `publish` returns and
-  the `release` row only when the run was not a rehearsal. A rehearsal row says
-  `result=rehearsed` and no release row is written.
+- In `upstream-watch.yml`, the `audit` job writes the `upstream` row after `publish` returns,
+  and it runs on a failed publish too: the runs whose row was missing were the red ones.
+- Three results share one column: `released`, `rehearsed`, `failed`. A rehearsal and a failed
+  publish write no `release` row, since neither published one.
+- A run that never reached publishing (`bump`, `build` or `locks` failed, so `publish` is
+  skipped) writes no row at all: its red run page is where that belongs, and a log that
+  recorded it would claim a release attempt that did not happen.
 - In `ci.yml`, the `audit` job writes the `platform` row when a push to `main` touched one of
   the four paths, and writes nothing otherwise.
 - The `platform` diff is `HEAD^1..HEAD` from a two-commit checkout: a push that carries several
@@ -428,6 +463,9 @@ the daily watch is still enabled.
   runs only on a push to `main`.
 - **A caller's permissions are a ceiling.** A called job may not ask for more than the calling
   job grants. One that does fails the run at startup, with no job list and no log.
+- **A typed input takes a typed value.** An empty expression into a `boolean`/`number` input
+  (`${{ inputs.dry-run }}` on a `schedule` run) fails with no job list and no log. Add a
+  fallback; the `reusable-input-types` guard catches the rest.
 - **How this tree fits.** `release.yml` and `upstream-watch.yml` grant `contents: write` and
   `actions: read` to `ci.yml`, because `audit` and `report` ask for them.
   `check_design.py reusable-permissions` fails on any call that does not fit.

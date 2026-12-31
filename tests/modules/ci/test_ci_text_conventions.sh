@@ -511,6 +511,9 @@ assert_contains "$(cat scripts/ci/report.sh)" "| stage | verdict | duration | ar
 # Both bodies are rendered by the real code path, so the template is asserted where it is
 # produced and not only where it is documented.
 cp ".github/upstream-pin.conf" "$tmp/pin.conf"
+# The tracked pin is read, not written down: a hard-coded copy goes stale on the commit that
+# moves it - the one the watch merges with `GITHUB_TOKEN`, so no pull request run checks it.
+tracked_pin="$(sed -n 's/^UPSTREAM_VERSION=//p' .github/upstream-pin.conf | tr -d '[:space:]')"
 render_body() {
   local sub="$1" out="$2"
   shift 2
@@ -546,7 +549,7 @@ assert_contains "$(cat .github/workflows/upstream-watch.yml)" '--label auto-rele
 assert_eq "$(grep -c '^# ' "$tmp/issue.md" || true)" "0" \
   "rule 6 the issue body carries no heading: the title already says the version once"
 assert_eq "$(head -n 1 "$tmp/issue.md")" \
-  'The daily run detected upstream `25.13.0` (pin `25.12.2`) and could not finish.' \
+  "The daily run detected upstream \`25.13.0\` (pin \`${tracked_pin}\`) and could not finish." \
   "rule 6 the issue body opens with what happened, in one sentence"
 assert_contains "$(cat "$tmp/issue.md")" "Nothing was merged, tagged or published." \
   "rule 6 the issue body states the consequence, not the procedure"

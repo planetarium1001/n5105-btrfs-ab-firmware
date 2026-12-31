@@ -30,6 +30,17 @@ job_block() {
   ' "$watch"
 }
 
+# job_outputs <job-id>: the `outputs:` map of one job, from the key to the end of the map.
+# A later job can only read a job output, so "the fact is produced there" is exactly this map.
+job_outputs() {
+  awk -v want="$1" '
+    /^  [A-Za-z0-9_-]+:$/ { id = $1; sub(":$", "", id); injob = (id == want); inout = 0; next }
+    injob && /^    outputs:$/ { inout = 1; print; next }
+    injob && inout && /^    [A-Za-z0-9_-]+:/ { inout = 0 }
+    injob && inout { print }
+  ' "$watch"
+}
+
 # --------------------------------------------------------------------------- #
 # ac-2: one entry point, on a schedule and on demand
 # --------------------------------------------------------------------------- #
@@ -327,11 +338,52 @@ for kept in "Guard the diff" "Squash merge" "Read the merge state"; do
   fi
 done
 # Publishing is not skipped with the tag: a rehearsal creates the release as a draft, which
-# is the only way to prove the publishing half without publishing.
-assert_contains "$(job_block publish)" 'dry-run: ${{ inputs.dry-run }}' \
-  "ac-2 the publish is still called with the rehearsal switch, so it creates a draft"
+# is the only way to prove the publishing half without publishing. The switch is also a
+# *boolean* input of the called workflow, so the argument has to be a boolean on every
+# trigger: a scheduled run has no dispatcher, the `inputs` context is empty there, and an
+# empty string is not coerced - the typed call is refused before the called job exists.
+assert_contains "$(job_block publish)" 'dry-run: ${{ inputs.dry-run || false }}' \
+  "ac-3 the publish is called with a boolean on a schedule, not with the empty string it leaves"
+assert_contains "$(job_block publish)" 'the `inputs` context is empty' \
+  "ac-3 the reason the fallback exists is written next to the argument it guards"
+# The fallback keeps a dispatch working: `||` only fires on a falsy operand, so a dispatched
+# `true` stays true and a dispatched `false` stays false. Asserted on the exact argument line,
+# because a second `|| true` appended by a later edit would still contain the first string.
+assert_eq "$(grep -cF 'dry-run: ${{ inputs.dry-run || false }}' <<<"$(job_block publish)")" "1" \
+  "ac-3 a dispatched true still rehearses and a dispatched false still publishes"
 assert_eq "$(grep -c 'needs: \[detect, merge\]' "$watch")" "1" \
   "ac-2 the publish still runs in the rehearsal: it is not short-circuited away"
+
+# The negative half, and the shape that catches the next one: no call may hand a bare
+# `${{ inputs.* }}` or `${{ needs.* }}` to a boolean or number input of the workflow it
+# calls. Such a value is empty on the trigger that did not declare it, and a typed input is
+# evaluated before the called workflow exists - so the call is refused with no job, no log,
+# and `needs.<job>.result` reading `failure`.
+typed_inputs=$(awk '
+  /^  workflow_call:/ { call = 1; next }
+  call && /^  [A-Za-z_]/ { call = 0 }
+  call && /^    inputs:/ { inputs = 1; next }
+  call && inputs && /^      [A-Za-z0-9_-]+:$/ { name = $1; sub(":$", "", name); next }
+  call && inputs && /^        type: *(boolean|number)$/ { print name }
+' .github/workflows/*.yml | LC_ALL=C sort -u)
+assert_contains "${typed_inputs}" "dry-run" \
+  "ac-3 the typed inputs of the called workflows are readable, so the scan is not vacuous"
+typed_args=$(awk -v names="${typed_inputs}" '
+  BEGIN { n = split(names, list); for (i = 1; i <= n; i++) typed[list[i]] = 1 }
+  /^    with:/ { inwith = 1; next }
+  inwith && /^    [A-Za-z0-9_-]+:/ { inwith = 0 }
+  inwith && /^      [A-Za-z0-9_-]+:/ {
+    key = $1
+    sub(":$", "", key)
+    if (key in typed) print $0
+  }
+' "$watch")
+assert_contains "${typed_args}" "dry-run:" \
+  "ac-3 the scan reaches the typed argument this file actually passes"
+bare_typed=$(printf '%s\n' "${typed_args}" \
+  | grep -E '\$\{\{ *(inputs|needs)\.[A-Za-z0-9_.-]+ *\}\}$' || true)
+assert_eq "${bare_typed}" "" \
+  "ac-3 no boolean or number input is called with a bare expression that can be empty"
 
 # --------------------------------------------------------------------------- #
 # ac-3: the recovery contract is wired through the graph
@@ -365,15 +417,62 @@ assert_contains "$(job_block issue)" 'CI_DETECT_ERROR: ${{ needs.detect.outputs.
 assert_contains "$(job_block issue)" 'auto_reason="${CI_DETECT_ERROR}"' \
   "ac-1 the detect failure's own reason becomes the issue's reason row"
 # The issue body has to be chosen from the state, not assumed: after a merge the sentence
-# "nothing was merged" is false, and it is the sentence an on-call acts on.
-assert_contains "$(job_block issue)" 'CI_PIN_IN_BASE: ${{ needs.detect.outputs.pin-in-base }}' \
-  "ac-3 the failure issue is told what the base branch pins"
-assert_contains "$(job_block issue)" 'CI_MERGED_SHA: ${{ needs.detect.outputs.merged-sha }}' \
-  "ac-3 the failure issue is told the merge commit"
-assert_contains "$(job_block issue)" 'CI_TAG_EXISTS: ${{ needs.detect.outputs.tag-exists }}' \
-  "ac-3 the failure issue is told whether the tag was pushed"
+# "nothing was merged" is false, and it is the sentence an on-call acts on. The state that
+# matters is the one *after* the merge job - `detect` read its values before the squash, so
+# they describe where the run started - and the fallback is the case where `merge` did not
+# run or wrote nothing, which is the only case where `detect`'s reading is the live one.
+assert_contains "$(job_block issue)" 'CI_PIN_IN_BASE: ${{ needs.merge.outputs.pin_after || needs.detect.outputs.pin-in-base }}' \
+  "ac-4 the failure issue reads the pin the base branch holds after the merge"
+assert_contains "$(job_block issue)" 'CI_MERGED_SHA: ${{ needs.merge.outputs.merged_sha || needs.detect.outputs.merged-sha }}' \
+  "ac-4 the failure issue reads the merge commit the merge job produced"
+assert_contains "$(job_block issue)" 'CI_TAG_EXISTS: ${{ needs.merge.outputs.tag_pushed || needs.detect.outputs.tag-exists }}' \
+  "ac-4 the failure issue reads whether this run pushed the tag"
 assert_contains "$(job_block issue)" "The merge already landed" \
   "ac-3 a post-merge failure says the merge landed instead of pretending it did not"
+# The sentence is chosen from those same two facts, so a run that merged and then failed
+# cannot print "nothing was merged": the condition and the facts have one source.
+assert_contains "$(job_block issue)" \
+  '[ "${CI_PIN_IN_BASE:-}" = "${VERSION}" ] || [ "${CI_TAG_EXISTS:-false}" = "true" ]' \
+  "ac-4 a successful merge flips the issue body, so 'Nothing was merged' cannot be printed"
+
+# A later job can only read a job output, so each post-merge fact is declared in `merge`'s
+# outputs and written by the step that knows it.
+for output in merged_sha tag_pushed skip_merge pin_after; do
+  _ASSERT_COUNT=$((_ASSERT_COUNT + 1))
+  if [ -n "$(job_outputs merge | grep -F "${output}:")" ]; then
+    printf 'ok %d - %s\n' "$_ASSERT_COUNT" "ac-4 the merge job publishes the ${output} output the report reads"
+  else
+    _assert_fail "ac-4 the merge job publishes the ${output} output the report reads" \
+      "no ${output}: in the merge job's outputs"
+  fi
+done
+# The idempotent hit has no new merge commit to report, so it hands on the one `detect`
+# resolved from the same API: an empty value there would read as "no merge" in the body.
+assert_contains "$(job_outputs merge)" 'merged_sha: ${{ steps.squash.outputs.merged_sha || steps.state.outputs.merged_sha }}' \
+  "ac-4 an idempotent hit reports the merge commit detect already resolved"
+assert_contains "$(job_outputs merge)" 'skip_merge: ${{ steps.state.outputs.skip_merge }}' \
+  "ac-4 the idempotent hit is published as an output, not only used inside the job"
+assert_matches "$(job_block merge)" "printf 'merged_sha=%s" \
+  "ac-4 the squash merge writes the merge commit it produced into the job output"
+assert_matches "$(job_block merge)" "printf 'tag_pushed=true" \
+  "ac-4 the tag step says whether this run really pushed the tag"
+assert_matches "$(job_block merge)" "printf 'pin_after=%s" \
+  "ac-4 the post-merge state step writes the pin the base branch now holds"
+# The fact that the merge happened is recorded before the commit id is read back, because the
+# read is a second API call that can answer null: a report that learned "merged" only from it
+# would describe a merged release as "nothing was merged". The order is the assertion.
+merge_block="$(job_block merge)"
+merged_line="$(grep -n "printf 'merged=true" <<<"${merge_block}" | cut -d: -f1)"
+sha_read_line="$(grep -n 'mergeCommit' <<<"${merge_block}" | head -n 1 | cut -d: -f1)"
+_ASSERT_COUNT=$((_ASSERT_COUNT + 1))
+if [ -n "${merged_line}" ] && [ -n "${sha_read_line}" ] && [ "${merged_line}" -lt "${sha_read_line}" ]; then
+  printf 'ok %d - %s\n' "$_ASSERT_COUNT" "ac-4 the merge is recorded before the merge commit is read back"
+else
+  _assert_fail "ac-4 the merge is recorded before the merge commit is read back" \
+    "merged=true at line ${merged_line:-<absent>}, mergeCommit read at line ${sha_read_line:-<absent>}"
+fi
+assert_matches "${merge_block}" 'while \[ "\$\{attempt\}" -le 5 \]' \
+  "ac-4 the merge commit read back is bounded and retried, so a slow API is not a lost merge"
 
 # The two record jobs are part of "a red run leaves one place to look": a keepalive commit
 # that could not be pushed, or an audit row that could not be written, is a failure like any
@@ -390,6 +489,53 @@ assert_contains "$(job_block detect)" "CI_REMOTE_URL" \
   "ac-3 the tag state is read from the remote, not from an unfetched local ref"
 assert_contains "$(job_block detect)" "pull-requests: read" \
   "ac-3 the detect job may read the merge commit of the pull request"
+
+# --------------------------------------------------------------------------- #
+# ac-5: a recovery publishes the artifacts of the run that built them
+# --------------------------------------------------------------------------- #
+
+# A recovery dispatched from main has no build of its own: the artifacts it publishes are
+# the ones the failed run built, so the dispatch has to be able to name that run and the
+# call has to pass the id on. Empty on every other trigger, which the publisher reads as
+# "use this run's artifacts".
+run_id_decl=$(awk '/^      run-id:$/ { seen = 1 } seen { print } seen && /^        default:/ { exit }' "$watch")
+assert_contains "${run_id_decl}" "type: string" \
+  "ac-5 the dispatch declares run-id as a string input"
+assert_contains "${run_id_decl}" 'default: ""' \
+  "ac-5 run-id defaults empty, so an ordinary run keeps publishing its own artifacts"
+assert_contains "${run_id_decl}" "existing build run" \
+  "ac-5 the input description says it is the recovery path to an existing build run"
+assert_contains "$(job_block publish)" 'run-id: ${{ inputs.run-id }}' \
+  "ac-5 the publish call passes the run id through to the publisher"
+assert_eq "$(grep -c '^      run-id:$' .github/workflows/release-publish.yml || true)" "1" \
+  "ac-5 the publisher declares the run-id input the watch passes: an undeclared input fails the call"
+
+# --------------------------------------------------------------------------- #
+# ac-6: a run whose publish failed still writes its row
+# --------------------------------------------------------------------------- #
+
+# `success()` skipped the audit job on exactly the runs whose record was missing - the ones
+# where publish failed. `!cancelled()` keeps a cancelled run out (the event did not happen)
+# and lets a failed one in.
+audit_block=$(job_block audit)
+assert_eq "$(grep -cF "!cancelled() && needs.detect.outputs.changed == 'true'" <<<"${audit_block}")" "1" \
+  "ac-6 the audit job runs when publish failed, and still not when nothing changed"
+assert_eq "$(grep -cF 'success() && needs.detect.outputs.changed' <<<"${audit_block}")" "0" \
+  "ac-6 the audit job is no longer gated on a green run"
+# The row is about a release attempt: `publish` runs after `merge`, so a run that died in
+# `bump` or `build` leaves it skipped, and that run's row belongs on its own page, not here.
+assert_contains "${audit_block}" "needs.publish.result != 'skipped'" \
+  "ac-6 a run that never reached publishing writes no row"
+assert_contains "${audit_block}" 'PUBLISH: ${{ needs.publish.result }}' \
+  "ac-6 the audit row is told whether the publishing job succeeded"
+assert_contains "${audit_block}" 'result="rehearsed"' \
+  "ac-6 a rehearsal's row says rehearsed"
+assert_contains "${audit_block}" 'result="released"' \
+  "ac-6 a published release's row says released"
+assert_contains "${audit_block}" 'result="failed"' \
+  "ac-6 a failed publish writes a row, and the row says failed"
+assert_contains "${audit_block}" '--result "${result}"' \
+  "ac-6 the decided result is what the log writer is given"
 
 # An issue may not advertise an artifact the run never uploads.
 assert_eq "$(grep -c 'upload-artifact' "$watch")" "0" \

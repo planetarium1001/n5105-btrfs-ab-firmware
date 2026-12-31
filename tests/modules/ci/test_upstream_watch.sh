@@ -35,6 +35,20 @@ cp "$root/.github/upstream-pin.conf" "$pin_writable"
 # copy of whatever the run left behind.
 cp "$root/.github/upstream-pin.conf" "$tmp/pin-detect.before"
 
+# The tracked pin is whatever the branch says today. Hard-coding it here breaks on the very
+# commit that moves the pin - the one the watch merges with `GITHUB_TOKEN`, so no pull request
+# run ever checks it. Read it, and derive the "pin is the newest release" index from it
+# instead of shipping a fixture that goes stale with the next bump.
+tracked_pin="$(sed -n 's/^UPSTREAM_VERSION=//p' "$root/.github/upstream-pin.conf" | tr -d '[:space:]')"
+at_pin_index="$tmp/releases-index-at-pin.html"
+if grep -q "href=\"${tracked_pin}/\"" "$FIXTURES/releases-index-at-pin.html"; then
+  cp "$FIXTURES/releases-index-at-pin.html" "$at_pin_index"
+else
+  awk -v entry="<a href=\"${tracked_pin}/\">${tracked_pin}/</a>   2026-12-30 09:47    -" \
+    '{ if ($0 == "  </pre>" && !done) { print entry; done = 1 } print }' \
+    "$FIXTURES/releases-index-at-pin.html" >"$at_pin_index"
+fi
+
 # watch_run <pin-file> <output-env-file> [VAR=value ...] -- <arguments...>
 # Runs the script with a scratch CI_TMP_ROOT and the caller's extra environment; the
 # combined output lands in $watch_log and the exit status in $watch_status.
@@ -69,7 +83,7 @@ out="$tmp/o-detect.env"
 assert_eq "$(output_of "$out" changed)" "true" "ac-1 a newer formal release reads as changed=true"
 assert_eq "$(output_of "$out" version)" "25.13.0" "ac-1 the version to build is the newest formal release"
 assert_eq "$(output_of "$out" latest_formal)" "25.13.0" "ac-1 latest_formal is the newest formal release"
-assert_eq "$(output_of "$out" current_pin)" "25.12.2" "ac-1 current_pin is the tracked pin"
+assert_eq "$(output_of "$out" current_pin)" "$tracked_pin" "ac-1 current_pin is the tracked pin"
 assert_eq "$(output_of "$out" formal_versions)" "25.13.0 25.12.2 25.12.1 25.12.0 25.11.3" \
   "ac-1 formal_versions lists the formal releases newest first"
 
@@ -97,11 +111,11 @@ assert_contains "$watch_log" "excluded upstream release 22.03.7" \
 # A pin that is already the newest formal release is not an update: the workflow must be
 # able to finish successfully without building anything.
 watch_run "$pin_readonly" "$tmp/o-atpin.env" \
-  "CI_UPSTREAM_INDEX=$FIXTURES/releases-index-at-pin.html" -- detect
+  "CI_UPSTREAM_INDEX=$at_pin_index" -- detect
 assert_eq "$watch_status" "0" "ac-1 detect exits 0 when the pin is current"
 assert_eq "$(output_of "$tmp/o-atpin.env" changed)" "false" \
-  "ac-1 pin 25.12.2 against an index whose newest formal release is 25.12.2 is changed=false"
-assert_eq "$(output_of "$tmp/o-atpin.env" version)" "25.12.2" \
+  "ac-1 the tracked pin against an index whose newest formal release is that pin is changed=false"
+assert_eq "$(output_of "$tmp/o-atpin.env" version)" "$tracked_pin" \
   "ac-1 an unchanged pin still reports the version it names"
 
 # An index that parses to no formal release at all is an anomaly, not "no update". The
@@ -120,7 +134,7 @@ assert_contains "$watch_log" 'not "no update"' \
   "ac-1 the error says an empty index is not the same thing as no update"
 assert_eq "$empty_changed" "" \
   "ac-1 an empty index publishes no changed output at all, in particular not changed=false"
-assert_eq "$(output_of "$tmp/o-empty.env" version)" "25.12.2" \
+assert_eq "$(output_of "$tmp/o-empty.env" version)" "$tracked_pin" \
   "ac-1 the failing run still names the pin, so the failure issue says which release it is about"
 
 watch_run "$pin_readonly" "$tmp/o-missing.env" \
@@ -136,13 +150,13 @@ comments_before="$(grep -c '^#' "$pin_writable")"
 for rejected in latest 24.10.0 25.13; do
   watch_run "$pin_writable" "$tmp/o-reject.env" -- pin "$rejected"
   assert_eq "$watch_status" "1" "ac-1 pin refuses '${rejected}'"
-  assert_eq "$(sed -n 's/^UPSTREAM_VERSION=//p' "$pin_writable")" "25.12.2" \
+  assert_eq "$(sed -n 's/^UPSTREAM_VERSION=//p' "$pin_writable")" "$tracked_pin" \
     "ac-1 a refused pin '${rejected}' leaves the pin file alone"
 done
 
 watch_run "$pin_writable" "$tmp/o-pin.env" -- pin 25.13.0
 assert_eq "$watch_status" "0" "ac-1 pin accepts a supported formal release"
-assert_eq "$(output_of "$tmp/o-pin.env" previous_pin)" "25.12.2" "ac-1 pin reports the previous pin"
+assert_eq "$(output_of "$tmp/o-pin.env" previous_pin)" "$tracked_pin" "ac-1 pin reports the previous pin"
 assert_eq "$(output_of "$tmp/o-pin.env" pinned_version)" "25.13.0" "ac-1 pin reports the version it wrote"
 assert_eq "$(output_of "$tmp/o-pin.env" pin_file)" "$pin_writable" "ac-1 pin reports the file it wrote"
 assert_eq "$(sed -n 's/^UPSTREAM_VERSION=//p' "$pin_writable")" "25.13.0" \
@@ -215,6 +229,40 @@ assert_contains "$issue_body" 'https://github.com/example/repo/actions/runs/42' 
 assert_contains "$issue_body" '`evidence-s5`' "ac-1 the issue names the log artifact"
 assert_contains "$issue_body" 'Nothing was merged, tagged or published' \
   "ac-1 the issue states that nothing was merged, tagged or published"
+
+# The other half of ac-4, rendered by the real code path: a run that merged and then failed
+# to publish must not describe itself as "nothing was merged". The sentence is chosen from
+# the post-merge facts the issue job now reads (pin already carries the version, merge commit
+# known, tag pushed), so those three inputs are what this case drives.
+merged_body_inputs=(CI_UPSTREAM_VERSION=25.13.0 CI_AUTO_FAILED_STAGE=publish
+  CI_AUTO_REASON="publish failed; see the run page and the log"
+  CI_RUN_URL="https://github.com/example/repo/actions/runs/44"
+  CI_PIN_IN_BASE=25.13.0 CI_MERGED_SHA=deadbeefcafe CI_TAG_EXISTS=true CI_TAG_SHA=deadbeefcafe)
+watch_run "$pin_readonly" "$tmp/o-issue-merged.env" "${merged_body_inputs[@]}" \
+  -- issue-body --out "$tmp/issue-merged.md"
+assert_eq "$watch_status" "0" "ac-4 a post-merge failure issue renders"
+merged_body="$(cat "$tmp/issue-merged.md")"
+assert_contains "$merged_body" 'The merge has already happened' \
+  "ac-4 the issue says the merge already happened, not that nothing was touched"
+assert_contains "$merged_body" '`deadbeefcafe`' \
+  "ac-4 the issue names the merge commit instead of 'unknown'"
+assert_contains "$merged_body" 'resume=publish' \
+  "ac-4 the post-merge issue offers the publishing recovery"
+assert_contains "$merged_body" 'run-id=' \
+  "ac-5 the recovery command names the build run the publish reads artifacts from"
+# assert_not_contains <haystack> <needle> <message>: the negative of assert_contains, counted
+# the same way so the assertion total stays honest.
+assert_not_contains() {
+  local haystack=$1 needle=$2 message=${3:-contains no forbidden value}
+  if [[ "$haystack" == *"$needle"* ]]; then
+    _ASSERT_COUNT=$((_ASSERT_COUNT + 1))
+    _assert_fail "$message" "found forbidden text: $needle"
+  else
+    assert_eq "absent" "absent" "$message"
+  fi
+}
+assert_not_contains "$merged_body" 'Nothing was merged, tagged or published' \
+  "ac-4 a merged run never claims nothing was merged"
 
 # A discovery failure is the one case where the issue has no detected version and no
 # recovery script: the run never compared the pin with anything. The body has to say so
@@ -539,11 +587,11 @@ assert_eq "$(sed -n 's/^UPSTREAM_VERSION=//p' "$tmp/pin-newer.conf")" "25.12.2" 
 # The other half of ac-2: the pin already being the newest formal release stays a green run
 # with changed=false, so "nothing to do" is still distinguishable from both anomalies.
 watch_run "$pin_readonly" "$tmp/o-atpin2.env" \
-  "CI_UPSTREAM_INDEX=$FIXTURES/releases-index-at-pin.html" -- detect
+  "CI_UPSTREAM_INDEX=$at_pin_index" -- detect
 assert_eq "$watch_status" "0" "ac-2 a pin equal to the newest formal release still exits 0"
 assert_eq "$(output_of "$tmp/o-atpin2.env" changed)" "false" \
   "ac-2 a pin equal to the newest formal release still reads as changed=false"
-assert_eq "$(output_of "$tmp/o-atpin2.env" latest_formal)" "25.12.2" \
+assert_eq "$(output_of "$tmp/o-atpin2.env" latest_formal)" "$tracked_pin" \
   "ac-2 a pin equal to the newest formal release still reports the release it compared"
 
 # A rehearsal names the release it wants, so a broken mirror may be reported but may not
