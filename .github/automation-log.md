@@ -12,3 +12,5 @@ The keepalive line lives in `keepalive.log` next to this file: a monthly heartbe
 
 | time | event | detail | result | link |
 | --- | --- | --- | --- | --- |
+| 2026-12-31T02:02:47Z | upstream | version 25.12.3 (pin 25.12.3 -> 25.12.3) | released | https://github.com/planetarium1001/n5105-btrfs-ab-firmware/releases/tag/25.12.3 |
+| 2026-12-31T02:02:47Z | release | version 25.12.3, 4 asset(s) | published | https://github.com/planetarium1001/n5105-btrfs-ab-firmware/releases/tag/25.12.3 |
